@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Serpentia — Genetic Drift & Founder Effect Simulator</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    :root{
+      --bg:#0b0f14; --panel:#121820; --muted:#8aa0b3; --text:#e6f0f7;
+      --islet:#5aa9e6; --main:#ff6565; --accent:#9be564;
+    }
+    *{box-sizing:border-box}
+    body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 system-ui,Segoe UI,Arial,sans-serif;}
+    header{padding:16px 20px;border-bottom:1px solid #203040;background:linear-gradient(180deg,#0e141b,#0b0f14);position:sticky;top:0;z-index:10}
+    h1{margin:0 0 8px;font-size:22px}
+    .sub{color:var(--muted);font-size:14px}
+    .wrap{max-width:1200px;margin:0 auto;padding:16px 20px;}
+    .controls{display:grid;grid-template-columns: repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:14px 0 8px;}
+    .control{background:var(--panel);border:1px solid #1f2a36;border-radius:12px;padding:10px 12px}
+    .control label{display:block;font-weight:600;margin-bottom:6px}
+    .row{display:flex;align-items:center;gap:12px;color:var(--muted);font-size:14px}
+    input[type=range]{width:100%}
+    .btns{display:flex;gap:10px;flex-wrap:wrap;margin-top:6px}
+    button{background:#1f2a36;border:1px solid #29455e;color:var(--text);padding:9px 12px;border-radius:10px;cursor:pointer}
+    button:hover{border-color:#3a6f95}
+    .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px;margin-top:10px}
+    .card{background:var(--panel);border:1px solid #1f2a36;border-radius:14px;padding:12px}
+    .title{font-weight:700;margin-bottom:6px}
+    .small{color:var(--muted);font-size:13px;margin-top:6px}
+    .legend{display:flex;align-items:center;gap:14px;color:var(--muted);font-size:13px;margin:6px 0 4px}
+    .swatch{display:inline-block;width:14px;height:10px;background:var(--islet);border-radius:2px;border:1px solid #3a5e7d}
+    .line{display:inline-block;width:16px;height:0;border-top:2px solid var(--main)}
+    canvas{width:100%;height:220px;border-radius:10px;display:block;background:#0c1218}
+    .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;margin-top:8px}
+    .note{color:var(--muted);font-size:12px;margin-top:4px}
+  </style>
+
+<style id="isletsGridStyles">
+  /* Keep mainland on its own row; pack islets in 3 columns beneath */
+  .cards { display: block !important; }
+  .cards > .card:first-child { margin-bottom: 16px; }
+  #islets-grid.islets-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    align-items: stretch;
+  }
+</style>
+
+
+<style id="islets-grid-responsive-override">
+/* Force at most 2 columns; wrap as needed */
+.islets-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+/* On narrow screens, fall back to 1 column */
+@media (max-width: 900px) {
+  .islets-grid {
+    grid-template-columns: 1fr;
+  }
+}
+</style>
+
+</head>
+<body>
+  <header>
+    <h1>Serpentia: Genetic Drift & Founder Effect</h1>
+    <div class="sub">Watch founder events create different outcomes on neighboring islets — vertebral count is neutral and mutates with small steps. Overlay shows the main-island distribution.</div>
+  </header>
+  <div class="wrap">
+    <div class="controls">
+      <div class="control">
+        <label>Std. Dev. (Main Island)</label>
+        <div class="row"><input id="sd" type="range" min="3" max="30" value="10"/><span id="sdVal">10</span></div>
+        <div class="note">Main population mean = 200 vertebrae.</div>
+      </div>
+
+      <div class="control">
+        <label>Founder Size (per islet)</label>
+        <div class="row"><input id="founders" type="range" min="3" max="50" value="20"/><span id="fVal">20</span></div>
+      </div>
+
+      <div class="control">
+        <label>Number of Islets</label>
+        <div class="row"><input id="islets" type="range" min="6" max="6" value="6"/><span id="iVal">6</span></div>
+      </div>
+
+      <div class="control">
+        <label>Replicates</label>
+        <div class="row"><input id="reps" type="range" min="1" max="1" value="1"/><span id="rVal">1</span></div>
+      </div>
+
+      <div class="control">
+        <label>Animation Speed (ms between updates)</label>
+        <div class="row"><input id="speed" type="range" min="0" max="400" value="100"/><span id="speedVal">100</span></div>
+      </div>
+
+      <div class="control">
+        <label>Update Batch Size (births per redraw)</label>
+        <div class="row"><input id="batch" type="range" min="10" max="1000" value="100"/><span id="batchVal">100</span></div>
+      </div>
+
+      
+
+      <div class="control">
+        <label><input id="showMain" type="checkbox" checked/> Show Main-Island Card</label>
+      </div>
+    </div>
+
+    <div class="btns">
+      <button id="runBtn">Start New Run</button>
+    </div>
+
+    <div id="cards" class="cards"></div>
+  </div>
+
+<script>
+const MAX_ISLET_SIZE = 10000;
+// ---------- Utilities ----------
+function mulberry32(a){return function(){var t=a+=0x6D2B79F5;t=Math.imul(t^t>>>15,t|1);t^=t+Math.imul(t^t>>>7,t|61);return ((t^t>>>14)>>>0)/4294967296;}}
+function randInt(rng, a, b){return Math.floor(rng()*(b-a+1))+a;}
+function sleep(ms){ return new Promise(r => setTimeout(r, ms)); }
+function mean(arr){let s=0; for(const x of arr) s+=x; return s/arr.length;}
+function sd(arr){const m=mean(arr); let s=0; for(const x of arr) s+=(x-m)*(x-m); return Math.sqrt(s/(arr.length-1));}
+function sampleNormalInt(rng, mu, sigma){
+  // Box-Muller
+  let u=0, v=0; while(u===0) u=rng(); while(v===0) v=rng();
+  const z = Math.sqrt(-2*Math.log(u)) * Math.cos(2*Math.PI*v);
+  return Math.round(mu + sigma*z);
+}
+function sampleWithoutReplacement(rng, arr, k){
+  const a = arr.slice();
+  const out=[]; k=Math.min(k,a.length);
+  for(let i=0;i<k;i++){const idx=Math.floor(rng()*a.length); out.push(a[idx]); a[idx]=a[a.length-1]; a.pop();}
+  return out;
+}
+
+// Mutation distribution (absolute deltas). Signs assigned 50/50.
+const mutationSteps = [
+  {d:1, p:0.025},
+  {d:2, p:0.012},
+  {d:3, p:0.007},
+  {d:4, p:0.0003},
+];
+function mutateDelta(rng){
+  const r = rng();
+  let cum = 0;
+  for(const m of mutationSteps){
+    cum += m.p;
+    if(r < cum){
+      return (rng()<0.5 ? -m.d : m.d);
+    }
+  }
+  return 0; // 95.57% stay the same overall
+}
+
+// Histogram over a fixed integer support
+function histIntRange(data, start, end){
+  const counts = new Array(end-start+1).fill(0);
+  for(const v of data){
+    if(v<start || v>end) continue;
+    counts[v-start]++;
+  }
+  const labels = [];
+  for(let x=start;x<=end;x++) labels.push(x);
+  return {labels, counts};
+}
+
+// Draw bars + line overlay
+
+
+
+
+
+
+function drawHistogram(canvas, labels, isletCounts, mainCounts){
+  if (window.mainLabelsGlobal) {
+    labels = window.mainLabelsGlobal.slice();
+  }
+
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width = canvas.clientWidth;
+  const h = canvas.height = canvas.clientHeight;
+  const L = 42, R = 10, T = 10, B = 34;
+  const plotW = w - L - R;
+  const plotH = h - T - B;
+
+  const isletTotal = Math.max(1, isletCounts.reduce((a,b)=>a+b,0));
+  const mainTotal  = Math.max(1, mainCounts.reduce((a,b)=>a+b,0));
+
+  const isletY = isletCounts.map(c => c / isletTotal);
+  const mainY  = mainCounts.map(c => c / mainTotal);
+
+  const pad = 1;
+  const n = labels.length;
+  const barW = Math.max(1, Math.floor((plotW - pad * (n + 1)) / n));
+  const barLeft = (i) => L + i * (barW + pad) + pad;
+  const xForIndex = (i) => barLeft(i) + barW / 2;
+
+  // Dynamic y-axis scaling, capped at 0.2
+  let maxY = Math.max(1e-9, ...isletY, ...mainY);
+  if (maxY > 0.2) maxY = 0.2;
+  const yForVal = (v) => T + (1 - (v / maxY)) * plotH;
+
+  ctx.clearRect(0,0,w,h);
+
+  // Bars (islet)
+  const isletColor = getComputedStyle(document.documentElement).getPropertyValue('--islet').trim() || '#5aa9e6';
+  ctx.fillStyle = isletColor;
+  for (let i=0;i<n;i++){
+    const v = isletY[i] || 0;
+    const y = yForVal(v);
+    const x = barLeft(i);
+    const bh = (T + plotH) - y;
+    ctx.fillRect(x, y, barW, bh);
+  }
+
+  // Overlay (true mainland)
+  const mainColor = getComputedStyle(document.documentElement).getPropertyValue('--main').trim() || '#ff6565';
+  ctx.strokeStyle = mainColor;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let i=0;i<n;i++){
+    const x = xForIndex(i);
+    const y = yForVal(mainY[i] || 0);
+    if (i === 0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+  }
+  ctx.stroke();
+
+  // Axes
+  ctx.strokeStyle = '#45627a';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(L, T + plotH); ctx.lineTo(w - R, T + plotH); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(L, T); ctx.lineTo(L, T + plotH); ctx.stroke();
+
+  function niceStep(range, approx){
+    if (range <= 0) return 1;
+    const raw = range / Math.max(1, approx);
+    const pow = Math.pow(10, Math.floor(Math.log10(raw)));
+    const mult = raw / pow;
+    let nice;
+    if (mult <= 1) nice = 1;
+    else if (mult <= 2) nice = 2;
+    else if (mult <= 5) nice = 5;
+    else nice = 10;
+    return nice * pow;
+  }
+
+  ctx.fillStyle = '#9fb3c7';
+  ctx.font = '10px system-ui, -apple-system, Segoe UI, Roboto, Arial';
+
+  const xMin = labels[0], xMax = labels[labels.length-1];
+  const xStep = Math.max(1, Math.round(niceStep(xMax - xMin, 8)));
+  for (let xv = Math.ceil(xMin / xStep) * xStep; xv <= xMax; xv += xStep){
+    const i = xv - xMin;
+    if (i < 0 || i >= n) continue;
+    const xx = xForIndex(i);
+    ctx.beginPath(); ctx.moveTo(xx, T + plotH); ctx.lineTo(xx, T + plotH + 4); ctx.stroke();
+    const txt = String(xv);
+    ctx.fillText(txt, xx - ctx.measureText(txt).width/2, h - 4);
+  }
+
+  const yStep = niceStep(maxY, 4);
+  for (let yv = 0; yv <= maxY + 1e-9; yv += yStep){
+    const yy = yForVal(yv);
+    ctx.beginPath(); ctx.moveTo(L - 4, yy); ctx.lineTo(L, yy); ctx.stroke();
+    const lbl = yv.toFixed(2);
+    ctx.fillText(lbl, L - 6 - ctx.measureText(lbl).width, yy + 3);
+  }
+
+  const xLabel = "Vertebrae count";
+  const yLabel = "Density";
+  ctx.fillText(xLabel, L + plotW/2 - ctx.measureText(xLabel).width/2, h - 18);
+  ctx.save();
+  ctx.translate(14, T + plotH/2);
+  ctx.rotate(-Math.PI/2);
+  ctx.fillText(yLabel, -ctx.measureText(yLabel).width/2, 0);
+  ctx.restore();
+}
+
+
+
+
+
+
+
+// Animated growth with redraw every `batchSize` births.
+async function growToCapacityAnimated(rng, founders, capacity, batchSize, onUpdate, getDelay){
+  let pop = founders.slice(); 
+  let gen = 0;
+  while (pop.length < capacity){
+    gen++;
+    const next = [];
+    let births = 0;
+    for (let i=0;i<pop.length;i++){
+      const pv = pop[i];
+      const clutch = randInt(rng, 10, 20);
+      for(let c=0;c<clutch;c++){
+        const kid = pv + mutateDelta(rng);
+        next.push(kid);
+        births++;
+        if (births % batchSize === 0){
+          const current = pop.concat(next);
+          if(current.length >= capacity){
+            const fullPop = current.slice(0, capacity);
+            onUpdate(fullPop, [], gen);   // Final update with full 10000
+            return fullPop;
+          }
+          onUpdate(current, [], gen);
+          const d = +getDelay(); if(d>0) await sleep(d);
+        }
+      }
+    }
+    if (pop.length + next.length >= capacity){
+      const fullPop = pop.concat(next).slice(0, capacity);
+      onUpdate(fullPop, [], gen);  // Final update
+      return fullPop;
+    } else {
+      pop = pop.concat(next);
+      onUpdate(pop, [], gen);
+      const d = +getDelay(); if(d>0) await sleep(d);
+    }
+  }
+  if (pop.length >= capacity){
+    pop = pop.slice(0, capacity);
+    onUpdate(pop, [], gen);
+  }
+  return pop;
+}
+
+// ---------- App ----------
+let currentRunId = 0;
+const cards = document.getElementById('cards');
+const sdEl = document.getElementById('sd');
+const fEl = document.getElementById('founders');
+const iEl = document.getElementById('islets');
+const rEl = document.getElementById('reps');
+const speedEl = document.getElementById('speed');
+const batchEl = document.getElementById('batch');
+const normalizeEl = null; // removed from UI
+const showMainEl = document.getElementById('showMain');
+
+for(const [el, out] of [[sdEl,'sdVal'],[fEl,'fVal'],[iEl,'iVal'],[rEl,'rVal'],[speedEl,'speedVal'],[batchEl,'batchVal']]){
+  el.addEventListener('input', e => document.getElementById(out).textContent = e.target.value);
+}
+
+document.getElementById('runBtn').addEventListener('click', run);
+document.getElementById('stopBtn').addEventListener('click', ()=>{ currentRunId++; });
+
+async function run(){
+  currentRunId++;
+  const myRun = currentRunId;
+  const normalize = true; // always density mode
+  const showMain = showMainEl.checked;
+  cards.innerHTML = "";
+
+  const seed = Math.floor(Math.random()*1e9);
+  const rng = mulberry32(seed);
+
+  const sd = +sdEl.value;
+  const founders = +fEl.value;
+  const islets = +iEl.value;
+  const reps = +rEl.value;
+  const speed = +speedEl.value;
+  const batchSize = +batchEl.value;
+
+  // MAIN ISLAND
+  // Generate main population (100k) and its integer support
+  const main = new Array(100000);
+  for(let i=0;i<main.length;i++) main[i] = sampleNormalInt(rng, 200, sd);
+
+  const minMain = Math.min(...main), maxMain = Math.max(...main);
+  const start = minMain, end = maxMain;
+  const mainHist = histIntRange(main, start, end);
+
+    window.mainLabelsGlobal = mainHist.labels.slice();
+// Precompute (for overlay)
+  const mainCounts = mainHist.counts;
+
+  // Optional main card
+  if(showMain){
+    const card = document.createElement('div'); card.className='card';
+    const t = document.createElement('div'); t.className='title'; t.textContent = 'Main Island (N=100,000)'; card.appendChild(t);
+    const c = document.createElement('canvas'); card.appendChild(c);
+    const m = mean(main).toFixed(2), s = sdFn(main).toFixed(2);
+    // small helper to compute sd without name clash
+    function sdFn(a){const m=mean(a); let S=0; for(const x of a) S+=(x-m)*(x-m); return Math.sqrt(S/(a.length-1));}
+    const sdiv = document.createElement('div'); sdiv.className='small'; sdiv.textContent = `mean≈${m}, sd≈${s}`; card.appendChild(sdiv);
+    cards.appendChild(card);
+    drawHistogram(c, mainHist.labels, new Array(mainCounts.length).fill(0), mainCounts, true);
+    // Fill bars to show the overlay alone (optional animation)
+    drawHistogram(c, mainHist.labels, mainCounts, mainCounts, true);
+  }
+
+  // Replicates
+  for(let r=0; r<reps; r++){
+    if(currentRunId !== myRun) return;
+    const repCard = document.createElement('div'); repCard.className='card';
+    const head = document.createElement('div'); head.className='title'; repCard.appendChild(head);
+    const grid = document.createElement('div'); grid.className='grid'; repCard.appendChild(grid);
+    cards.appendChild(repCard);
+
+    // For a common x-support across all islets, reuse main support
+    const labels = mainHist.labels;
+    for(let i=0;i<islets;i++){
+      if(currentRunId !== myRun) return;
+
+      // Build UI first
+      const card = document.createElement('div'); card.className='card';
+      const title = document.createElement('div'); title.className='title'; title.textContent = `Islet ${i+1} — growing…`; card.appendChild(title);
+      const foundersLine = document.createElement('div'); foundersLine.className='small'; card.appendChild(foundersLine);
+      const legend = document.createElement('div'); legend.className='legend';
+      legend.innerHTML = '<span class="swatch"></span> Islet <span class="line"></span> Main (overlay)';
+      card.appendChild(legend);
+      const canvas = document.createElement('canvas'); card.appendChild(canvas);
+      const counter = document.createElement('div'); counter.className='small'; card.appendChild(counter);
+      grid.appendChild(card);
+
+      // Pick founders from the main population
+      const foundersArr = sampleWithoutReplacement(rng, main, founders);
+      foundersLine.textContent = `Founders: ${foundersArr.slice(0,12).join(", ")}${foundersArr.length>12?"…":""}`;
+
+      // Incremental histogram state for the islet (on same support)
+      const isletCounts = new Array(labels.length).fill(0);
+      // Prime counts with founders (so bars start from founders)
+      for(const v of foundersArr){ if(v>=start && v<=end) isletCounts[v-start]++; }
+
+      // Render initial state
+      drawHistogram(canvas, labels, isletCounts, mainCounts, normalize);
+      counter.textContent = `Generation 0 — Population: ${foundersArr.length}`;
+
+      // Grow with animation
+      const localSeed = Math.floor(rng()*1e9);
+      const irng = mulberry32(localSeed);
+
+      const getDelay = () => +document.getElementById('speed').value;
+      const getBatch = () => +document.getElementById('batch').value;
+
+      growToCapacityAnimated(
+  irng,
+  foundersArr,
+  MAX_ISLET_SIZE,
+  batchSize,
+  (pop, newBirths, gen) => {
+    const current = pop.concat(newBirths);
+    isletCounts.fill(0);
+    for (const v of current) {
+      if (v >= start && v <= end) isletCounts[v - start]++;
+    }
+    drawHistogram(canvas, labels, isletCounts, mainCounts, normalize);
+
+    // Update counter text
+    if (current.length >= MAX_ISLET_SIZE) {
+      counter.innerHTML = `Generation ${gen} — Population: ${current.length} <span style="color: var(--accent); font-weight: 600;">(Capacity reached)</span>`;
+    } else {
+      counter.textContent = `Generation ${gen} — Population: ${current.length}`;
+    }
+  },
+  getDelay
+).then(finalPop=>{
+const mIslet = mean(finalPop).toFixed(2);
+const sIslet = sd(finalPop).toFixed(2);
+title.innerHTML = `Islet ${i+1} — mean≈${mIslet}, sd≈${sIslet} <span style="color: var(--accent); font-weight: 600;">(at capacity)</span>`;
+});
+}
+  }
+}
+</script>
+
+<script id="isletsGridScript">
+document.addEventListener('DOMContentLoaded', () => {
+  const cards = document.querySelector('.cards');
+  if (!cards) return;
+  const allCards = Array.from(cards.querySelectorAll(':scope > .card'));
+  if (allCards.length < 2) return;
+
+  // Create wrapper for islets if not present
+  let wrap = document.getElementById('islets-grid');
+  if (!wrap) {
+    wrap = document.createElement('div');
+    wrap.id = 'islets-grid';
+    wrap.className = 'islets-grid';
+    cards.appendChild(wrap);
+  }
+
+  // Move all islet cards (everything after the first) into wrapper
+  const islets = allCards.slice(1);
+  islets.forEach(c => wrap.appendChild(c));
+});
+</script>
+
+</body>
+</html>
